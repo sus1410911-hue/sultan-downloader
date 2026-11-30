@@ -5,6 +5,7 @@ import asyncio
 import tempfile
 import subprocess
 import logging
+
 from pathlib import Path
 from urllib.parse import urlparse
 from ipaddress import ip_address
@@ -24,7 +25,10 @@ from telegram.ext import (
 # ---------------- CONFIG ----------------
 
 TOKEN = "".join(os.environ.get("BOT_TOKEN", "").split())
-COBALT_URL = os.environ.get("COBALT_API_URL", "").strip().rstrip("/")
+
+COBALT_URL = (
+    os.environ.get("COBALT_API_URL", "").strip().rstrip("/")
+)
 COBALT_KEY = os.environ.get("COBALT_API_KEY", "").strip()
 
 MAX_SIZE = 49 * 1024 * 1024
@@ -35,13 +39,15 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(message)s"
 )
+
 log = logging.getLogger("sultan")
 
 
 # ---------------- SECURITY ----------------
 
 def validate_url(url):
-    parsed = urlparse(url.strip())
+    url = url.strip()
+    parsed = urlparse(url)
 
     if parsed.scheme not in ("http", "https"):
         raise ValueError("Invalid URL scheme")
@@ -51,29 +57,48 @@ def validate_url(url):
     if not host:
         raise ValueError("Missing hostname")
 
-    if host.lower() in ("localhost", "metadata.google.internal"):
+    if host.lower() in (
+        "localhost",
+        "metadata.google.internal"
+    ):
         raise ValueError("Local URLs are not allowed")
 
     try:
         address = ip_address(host)
+
         if not address.is_global:
-            raise ValueError("Private IP addresses are not allowed")
+            raise ValueError("Private IP not allowed")
+
     except ValueError as error:
         if "not allowed" in str(error):
             raise
 
-    return url.strip()
+    return url
+
+
+def is_instagram_url(url):
+    host = (urlparse(url).hostname or "").lower()
+
+    return (
+        host == "instagram.com"
+        or host.endswith(".instagram.com")
+    )
 
 
 def safe_files(folder):
     result = []
 
     for path in Path(folder).rglob("*"):
+
         if not path.is_file():
             continue
 
         if path.suffix.lower() in (
-            ".part", ".ytdl", ".tmp", ".json", ".txt"
+            ".part",
+            ".ytdl",
+            ".tmp",
+            ".json",
+            ".txt"
         ):
             continue
 
@@ -92,11 +117,57 @@ def safe_files(folder):
     )[:MAX_FILES]
 
 
+# ---------------- INSTAGRAM ENGINE ----------------
+
+def instagram_download(url, folder):
+
+    from parth_dl import download
+
+    log.info("Instagram: trying parth-dl")
+
+    result = download(
+        url,
+        output_path=str(Path(folder)),
+        quality="best"
+    )
+
+    if isinstance(result, str):
+        result = [result]
+
+    files = []
+
+    if isinstance(result, (list, tuple)):
+        for item in result:
+            path = Path(item)
+
+            if path.is_file():
+                if 0 < path.stat().st_size <= MAX_SIZE:
+                    files.append(path)
+
+    if not files:
+        files = safe_files(folder)
+
+    if not files:
+        raise RuntimeError(
+            "parth-dl returned no downloadable files"
+        )
+
+    log.info(
+        "Instagram parth-dl succeeded: %s files",
+        len(files)
+    )
+
+    return files
+
+
 # ---------------- COBALT ENGINE ----------------
 
 async def cobalt_download(url, folder):
+
     if not COBALT_URL:
-        raise RuntimeError("Cobalt self-hosted API is not configured")
+        raise RuntimeError(
+            "Cobalt API is not configured"
+        )
 
     headers = {
         "Accept": "application/json",
@@ -128,14 +199,19 @@ async def cobalt_download(url, folder):
         data = response.json()
 
         if data.get("status") == "picker":
+
             items = data.get("picker", [])[:MAX_FILES]
+
             urls = [
                 item.get("url")
                 for item in items
                 if item.get("url")
             ]
 
-        elif data.get("status") in ("tunnel", "redirect"):
+        elif data.get("status") in (
+            "tunnel",
+            "redirect"
+        ):
             urls = [data.get("url")]
 
         else:
@@ -146,6 +222,7 @@ async def cobalt_download(url, folder):
         files = []
 
         for index, media_url in enumerate(urls):
+
             if not media_url:
                 continue
 
@@ -157,14 +234,21 @@ async def cobalt_download(url, folder):
             async with client.stream(
                 "GET",
                 media_url,
-                headers={"User-Agent": "SultanDownloader/1.0"},
+                headers={
+                    "User-Agent": "SultanDownloader/1.0"
+                },
             ) as stream:
 
                 stream.raise_for_status()
 
-                content_length = stream.headers.get("content-length")
+                content_length = stream.headers.get(
+                    "content-length"
+                )
 
-                if content_length and int(content_length) > MAX_SIZE:
+                if (
+                    content_length
+                    and int(content_length) > MAX_SIZE
+                ):
                     continue
 
                 content_type = stream.headers.get(
@@ -181,11 +265,17 @@ async def cobalt_download(url, folder):
                     "audio/mp4": ".m4a",
                 }.get(content_type, ".bin")
 
-                target = Path(folder) / f"cobalt_{index}{extension}"
+                target = (
+                    Path(folder) /
+                    f"cobalt_{index}{extension}"
+                )
+
                 size = 0
 
                 with open(target, "wb") as output:
+
                     async for chunk in stream.aiter_bytes():
+
                         size += len(chunk)
 
                         if size > MAX_SIZE:
@@ -200,7 +290,7 @@ async def cobalt_download(url, folder):
 
         if not files:
             raise RuntimeError(
-                "Cobalt returned no downloadable files"
+                "Cobalt returned no files"
             )
 
         return files
@@ -209,9 +299,12 @@ async def cobalt_download(url, folder):
 # ---------------- YT-DLP ENGINE ----------------
 
 def ytdlp_download(url, folder):
+
     options = {
         "format": "best[ext=mp4]/best",
-        "outtmpl": str(Path(folder) / "%(id)s.%(ext)s"),
+        "outtmpl": str(
+            Path(folder) / "%(id)s.%(ext)s"
+        ),
         "noplaylist": True,
         "playlistend": 1,
         "max_filesize": MAX_SIZE,
@@ -229,7 +322,9 @@ def ytdlp_download(url, folder):
     files = safe_files(folder)
 
     if not files:
-        raise RuntimeError("yt-dlp returned no files")
+        raise RuntimeError(
+            "yt-dlp returned no files"
+        )
 
     return files
 
@@ -237,10 +332,13 @@ def ytdlp_download(url, folder):
 # ---------------- GALLERY-DL ENGINE ----------------
 
 def gallery_download(url, folder):
+
     command = [
         "gallery-dl",
-        "--destination", folder,
-        "--range", "1-10",
+        "--destination",
+        folder,
+        "--range",
+        "1-10",
         url,
     ]
 
@@ -255,36 +353,55 @@ def gallery_download(url, folder):
 
     if not files:
         raise RuntimeError(
-            (result.stderr or "gallery-dl returned no files")[-1500:]
+            (
+                result.stderr
+                or "gallery-dl returned no files"
+            )[-1500:]
         )
 
     return files
 
 
-# ---------------- ROUTER ----------------
+# ---------------- SMART ROUTER ----------------
 
 def download_media(url, root):
-    engines = [
+
+    engines = []
+
+    if is_instagram_url(url):
+        engines.append(
+            ("parth-dl", instagram_download)
+        )
+
+    engines.extend([
         ("yt-dlp", ytdlp_download),
         ("gallery-dl", gallery_download),
-    ]
+    ])
 
     errors = []
 
     for name, engine in engines:
+
         folder = str(Path(root) / name)
+
         os.makedirs(folder, exist_ok=True)
 
         try:
+
             files = engine(url, folder)
-            log.info("%s succeeded", name)
-            return files, name
+
+            if files:
+                log.info("%s succeeded", name)
+                return files, name
 
         except Exception as error:
+
             message = (
                 f"{name}: {type(error).__name__}: {error}"
             )
+
             errors.append(message)
+
             log.warning(message)
 
     raise RuntimeError(" | ".join(errors))
@@ -292,34 +409,56 @@ def download_media(url, root):
 
 # ---------------- TELEGRAM ----------------
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def start(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
     await update.message.reply_text(
         "أهلاً بك في Sultan Downloader 🎬\n\n"
-        "أرسل رابط فيديو أو صورة أو ألبوم من منصة مدعومة.\n"
-        "سأجرب محركات التنزيل المتاحة تلقائياً."
+        "أرسل رابط فيديو أو صورة أو ألبوم "
+        "من منصة مدعومة.\n\n"
+        "سأختار محرك التنزيل المناسب تلقائياً."
     )
 
 
 async def send_media(update, files):
+
     sent = 0
     failed = 0
 
     for path in files[:MAX_FILES]:
+
         try:
+
             with open(path, "rb") as media:
+
                 ext = path.suffix.lower()
 
-                if ext in (".mp4", ".mov", ".m4v"):
+                if ext in (
+                    ".mp4",
+                    ".mov",
+                    ".m4v"
+                ):
+
                     await update.message.reply_video(
                         video=media,
                         read_timeout=120,
                         write_timeout=120,
                     )
 
-                elif ext in (".jpg", ".jpeg", ".png"):
-                    await update.message.reply_photo(photo=media)
+                elif ext in (
+                    ".jpg",
+                    ".jpeg",
+                    ".png"
+                ):
+
+                    await update.message.reply_photo(
+                        photo=media
+                    )
 
                 else:
+
                     await update.message.reply_document(
                         document=media,
                         read_timeout=120,
@@ -329,25 +468,35 @@ async def send_media(update, files):
             sent += 1
 
         except Exception as error:
+
             log.exception(
                 "Telegram send failed: %s",
                 error
             )
+
             failed += 1
 
     return sent, failed
 
 
+# ---------------- HANDLE LINKS ----------------
+
 async def handle_link(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE
 ):
+
     url = update.message.text.strip()
 
     try:
         url = validate_url(url)
+
     except Exception:
-        await update.message.reply_text("الرابط غير صالح.")
+
+        await update.message.reply_text(
+            "الرابط غير صالح."
+        )
+
         return
 
     status = await update.message.reply_text(
@@ -355,23 +504,34 @@ async def handle_link(
     )
 
     try:
+
         with tempfile.TemporaryDirectory() as root:
+
             files = []
             engine = ""
 
-            # Cobalt is optional and must be self-hosted.
+            # Optional Cobalt engine
             if COBALT_URL:
+
                 try:
-                    files = await cobalt_download(url, root)
+
+                    files = await cobalt_download(
+                        url,
+                        root
+                    )
+
                     engine = "Cobalt"
+
                 except Exception as error:
+
                     log.warning(
                         "Cobalt failed: %s",
                         error
                     )
 
-            # Fallback engines
+            # Other engines
             if not files:
+
                 files, engine = await asyncio.to_thread(
                     download_media,
                     url,
@@ -384,19 +544,29 @@ async def handle_link(
                 "جاري الإرسال..."
             )
 
-            sent, failed = await send_media(update, files)
+            sent, failed = await send_media(
+                update,
+                files
+            )
 
             if sent == 0:
-                raise RuntimeError("No files could be sent")
+                raise RuntimeError(
+                    "No files could be sent"
+                )
 
-            message = f"✅ تم إرسال {sent} ملف"
+            message = (
+                f"✅ تم إرسال {sent} ملف"
+            )
 
             if failed:
-                message += f"\n⚠️ تعذر إرسال {failed} ملفات"
+                message += (
+                    f"\n⚠️ تعذر إرسال {failed} ملفات"
+                )
 
             await status.edit_text(message)
 
     except Exception as error:
+
         log.exception(
             "Download failed: %s",
             error
@@ -404,20 +574,30 @@ async def handle_link(
 
         await status.edit_text(
             "❌ تعذر تحميل الرابط.\n"
-            "قد تكون المنصة غير مدعومة أو تتطلب تسجيل دخول، "
-            "أو أن الوصول محجوب من الخادم."
+            "قد تكون المنصة غير مدعومة، "
+            "أو أن إنستغرام حجب الوصول المجهول، "
+            "أو أن الرابط يتطلب تسجيل دخول."
         )
 
 
 # ---------------- MAIN ----------------
 
 def main():
+
     if not TOKEN:
-        raise RuntimeError("BOT_TOKEN is missing")
+        raise RuntimeError(
+            "BOT_TOKEN is missing"
+        )
 
-    app = Application.builder().token(TOKEN).build()
+    app = (
+        Application.builder()
+        .token(TOKEN)
+        .build()
+    )
 
-    app.add_handler(CommandHandler("start", start))
+    app.add_handler(
+        CommandHandler("start", start)
+    )
 
     app.add_handler(
         MessageHandler(
@@ -426,7 +606,10 @@ def main():
         )
     )
 
-    log.info("Sultan Downloader started")
+    log.info(
+        "Sultan Downloader started"
+    )
+
     app.run_polling()
 
 
