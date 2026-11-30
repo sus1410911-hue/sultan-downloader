@@ -23,7 +23,7 @@ from telegram.ext import (
 
 # ---------------- CONFIG ----------------
 
-TOKEN = os.environ.get("BOT_TOKEN", "").strip()
+TOKEN = "".join(os.environ.get("BOT_TOKEN", "").split())
 COBALT_URL = os.environ.get("COBALT_API_URL", "").strip().rstrip("/")
 COBALT_KEY = os.environ.get("COBALT_API_KEY", "").strip()
 
@@ -85,8 +85,11 @@ def safe_files(folder):
 
         result.append(path)
 
-    return sorted(result, key=lambda item: item.stat().st_size,
-                  reverse=True)[:MAX_FILES]
+    return sorted(
+        result,
+        key=lambda item: item.stat().st_size,
+        reverse=True
+    )[:MAX_FILES]
 
 
 # ---------------- COBALT ENGINE ----------------
@@ -126,7 +129,11 @@ async def cobalt_download(url, folder):
 
         if data.get("status") == "picker":
             items = data.get("picker", [])[:MAX_FILES]
-            urls = [item.get("url") for item in items if item.get("url")]
+            urls = [
+                item.get("url")
+                for item in items
+                if item.get("url")
+            ]
 
         elif data.get("status") in ("tunnel", "redirect"):
             urls = [data.get("url")]
@@ -156,6 +163,7 @@ async def cobalt_download(url, folder):
                 stream.raise_for_status()
 
                 content_length = stream.headers.get("content-length")
+
                 if content_length and int(content_length) > MAX_SIZE:
                     continue
 
@@ -181,7 +189,9 @@ async def cobalt_download(url, folder):
                         size += len(chunk)
 
                         if size > MAX_SIZE:
-                            raise RuntimeError("File exceeds size limit")
+                            raise RuntimeError(
+                                "File exceeds size limit"
+                            )
 
                         output.write(chunk)
 
@@ -189,7 +199,9 @@ async def cobalt_download(url, folder):
                     files.append(target)
 
         if not files:
-            raise RuntimeError("Cobalt returned no downloadable files")
+            raise RuntimeError(
+                "Cobalt returned no downloadable files"
+            )
 
         return files
 
@@ -269,7 +281,9 @@ def download_media(url, root):
             return files, name
 
         except Exception as error:
-            message = f"{name}: {type(error).__name__}: {error}"
+            message = (
+                f"{name}: {type(error).__name__}: {error}"
+            )
             errors.append(message)
             log.warning(message)
 
@@ -315,13 +329,19 @@ async def send_media(update, files):
             sent += 1
 
         except Exception as error:
-            log.exception("Telegram send failed: %s", error)
+            log.exception(
+                "Telegram send failed: %s",
+                error
+            )
             failed += 1
 
     return sent, failed
 
 
-async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def handle_link(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
     url = update.message.text.strip()
 
     try:
@@ -345,12 +365,17 @@ async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     files = await cobalt_download(url, root)
                     engine = "Cobalt"
                 except Exception as error:
-                    log.warning("Cobalt failed: %s", error)
+                    log.warning(
+                        "Cobalt failed: %s",
+                        error
+                    )
 
             # Fallback engines
             if not files:
                 files, engine = await asyncio.to_thread(
-                    download_media, url, root
+                    download_media,
+                    url,
+                    root
                 )
 
             await status.edit_text(
@@ -372,7 +397,10 @@ async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await status.edit_text(message)
 
     except Exception as error:
-        log.exception("Download failed: %s", error)
+        log.exception(
+            "Download failed: %s",
+            error
+        )
 
         await status.edit_text(
             "❌ تعذر تحميل الرابط.\n"
@@ -381,18 +409,21 @@ async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
+# ---------------- MAIN ----------------
+
 def main():
     if not TOKEN:
         raise RuntimeError("BOT_TOKEN is missing")
 
-    if "\n" in TOKEN or "\r" in TOKEN:
-        raise RuntimeError("BOT_TOKEN contains newline characters")
-
     app = Application.builder().token(TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
+
     app.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, handle_link)
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND,
+            handle_link
+        )
     )
 
     log.info("Sultan Downloader started")
