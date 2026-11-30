@@ -6,7 +6,6 @@ import asyncio
 import tempfile
 import logging
 import subprocess
-import base64
 from pathlib import Path
 from urllib.parse import urlparse, urlencode
 from ipaddress import ip_address
@@ -24,9 +23,14 @@ from telegram.ext import (
     filters,
 )
 
-# ================= CONFIG =================
+# ==================================================
+# CONFIGURATION
+# ==================================================
 
 TOKEN = "".join(os.environ.get("BOT_TOKEN", "").split())
+
+# حساب Telegram المسموح له فقط
+OWNER_ID = 857670412
 
 COBALT_URL = os.environ.get(
     "COBALT_API_URL", ""
@@ -41,13 +45,27 @@ MAX_FILES = 10
 TIMEOUT = 120
 
 INSTAGRAM_APP_ID = "936619743392459"
-
 INSTAGRAM_DOC_ID = "27130156389949648"
 
 INSTAGRAM_ALPHABET = (
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     "abcdefghijklmnopqrstuvwxyz"
     "0123456789-_"
+)
+
+SUPPORTED_DOMAINS = (
+    "instagram.com",
+    "tiktok.com",
+    "vm.tiktok.com",
+    "vt.tiktok.com",
+    "youtube.com",
+    "youtu.be",
+    "youtube-nocookie.com",
+    "twitter.com",
+    "x.com",
+    "facebook.com",
+    "fb.watch",
+    "snapchat.com",
 )
 
 logging.basicConfig(
@@ -58,25 +76,51 @@ logging.basicConfig(
 log = logging.getLogger("sultan")
 
 
-# ================= URL SECURITY =================
+# ==================================================
+# OWNER SECURITY
+# ==================================================
 
-def validate_url(url):
+def is_owner(update: Update) -> bool:
+    user = update.effective_user
 
+    return bool(
+        user
+        and user.id == OWNER_ID
+    )
+
+
+async def reject_non_owner(update: Update):
+    """
+    لا نرد على المستخدمين الآخرين.
+    لا نكشف لهم أي معلومات عن البوت.
+    """
+    if not is_owner(update):
+        log.warning(
+            "Blocked unauthorized Telegram user"
+        )
+        return True
+
+    return False
+
+
+# ==================================================
+# URL VALIDATION
+# ==================================================
+
+def validate_url(url: str) -> str:
     url = url.strip()
+
     parsed = urlparse(url)
 
     if parsed.scheme not in ("http", "https"):
         raise ValueError("Invalid URL scheme")
 
-    host = parsed.hostname
+    host = (parsed.hostname or "").lower()
 
     if not host:
         raise ValueError("Missing hostname")
 
-    if host.lower() in (
-        "localhost",
-        "metadata.google.internal",
-    ):
+    if host in ("localhost", "metadata.google.internal"):
         raise ValueError("Local URL not allowed")
 
     try:
@@ -89,11 +133,18 @@ def validate_url(url):
         if "not allowed" in str(error):
             raise
 
+    allowed = any(
+        host == domain or host.endswith("." + domain)
+        for domain in SUPPORTED_DOMAINS
+    )
+
+    if not allowed:
+        raise ValueError("Unsupported website")
+
     return url
 
 
-def is_instagram_url(url):
-
+def is_instagram_url(url: str) -> bool:
     host = (urlparse(url).hostname or "").lower()
 
     return (
@@ -102,50 +153,14 @@ def is_instagram_url(url):
     )
 
 
-def instagram_shortcode(url):
-
-    parsed = urlparse(url)
-
-    parts = [
-        item for item in parsed.path.split("/")
-        if item
-    ]
-
-    for index, part in enumerate(parts[:-1]):
-
-        if part in ("reel", "reels", "p", "tv"):
-            return parts[index + 1]
-
-    raise RuntimeError(
-        "Instagram shortcode not found"
-    )
-
-
-def shortcode_to_media_id(shortcode):
-
-    value = 0
-
-    for char in shortcode:
-
-        if char not in INSTAGRAM_ALPHABET:
-            raise ValueError("Invalid shortcode")
-
-        value = (
-            value * 64
-            + INSTAGRAM_ALPHABET.index(char)
-        )
-
-    return str(value)
-
-
-# ================= FILE HELPERS =================
+# ==================================================
+# FILE HELPERS
+# ==================================================
 
 def safe_files(folder):
-
     result = []
 
     for path in Path(folder).rglob("*"):
-
         if not path.is_file():
             continue
 
@@ -172,14 +187,67 @@ def safe_files(folder):
     )[:MAX_FILES]
 
 
-def get_media_urls(item):
+# ==================================================
+# INSTAGRAM HELPERS
+# ==================================================
 
+def instagram_shortcode(url):
+    parsed = urlparse(url)
+
+    parts = [
+        item for item in parsed.path.split("/")
+        if item
+    ]
+
+    for index, part in enumerate(parts[:-1]):
+        if part in ("reel", "reels", "p", "tv"):
+            return parts[index + 1]
+
+    raise RuntimeError("Instagram shortcode not found")
+
+
+def shortcode_to_media_id(shortcode):
+    value = 0
+
+    for char in shortcode:
+        if char not in INSTAGRAM_ALPHABET:
+            raise ValueError("Invalid shortcode")
+
+        value = (
+            value * 64
+            + INSTAGRAM_ALPHABET.index(char)
+        )
+
+    return str(value)
+
+
+def extract_lsd_token(html):
+    patterns = [
+        r'"LSD"\s*,\s*\[\s*\]\s*,\s*\{\s*"token"\s*:\s*"([^"]+)"',
+        r'"lsd"\s*:\s*"([^"]+)"',
+    ]
+
+    for pattern in patterns:
+        match = re.search(
+            pattern,
+            html,
+            re.IGNORECASE,
+        )
+
+        if match:
+            return match.group(1)
+
+    raise RuntimeError(
+        "Instagram did not provide an LSD token"
+    )
+
+
+def get_media_urls(item):
     results = []
 
-    if item.get("video_versions"):
+    versions = item.get("video_versions") or []
 
-        versions = item["video_versions"]
-
+    if versions:
         versions = sorted(
             versions,
             key=lambda x: (
@@ -190,13 +258,10 @@ def get_media_urls(item):
         )
 
         for version in versions:
-
             media_url = version.get("url")
 
             if media_url:
-                results.append(
-                    (media_url, ".mp4")
-                )
+                results.append((media_url, ".mp4"))
 
         if results:
             return results[:1]
@@ -215,113 +280,25 @@ def get_media_urls(item):
     )
 
     for candidate in candidates:
-
         media_url = candidate.get("url")
 
         if media_url:
-            results.append(
-                (media_url, ".jpg")
-            )
+            results.append((media_url, ".jpg"))
 
-    if not results:
-
-        media_url = item.get("display_url")
-
-        if media_url:
-            results.append(
-                (media_url, ".jpg")
-            )
+    if not results and item.get("display_url"):
+        results.append(
+            (item["display_url"], ".jpg")
+        )
 
     return results[:1]
 
 
-# ================= INSTAGRAM GRAPHQL =================
-
-def extract_lsd_token(html):
-
-    patterns = [
-        r'"LSD"\s*,\s*\[\s*\]\s*,\s*\{\s*"token"\s*:\s*"([^"]+)"',
-        r'"lsd"\s*:\s*"([^"]+)"',
-    ]
-
-    for pattern in patterns:
-
-        match = re.search(
-            pattern,
-            html,
-            re.IGNORECASE,
-        )
-
-        if match:
-            return match.group(1)
-
-    try:
-
-        match = re.search(
-            r'<script[^>]+id="__eqmc"[^>]*>(.*?)</script>',
-            html,
-            re.DOTALL,
-        )
-
-        if match:
-
-            data = json.loads(match.group(1))
-
-            if data.get("l"):
-                return data["l"]
-
-    except Exception:
-        pass
-
-    raise RuntimeError(
-        "Instagram did not provide an LSD token"
-    )
-
-
-def find_media_payload(data):
-
-    found = []
-
-    def walk(obj, depth=0):
-
-        if depth > 30:
-            return
-
-        if isinstance(obj, dict):
-
-            if (
-                "xig_polaris_media" in obj
-                and isinstance(
-                    obj["xig_polaris_media"],
-                    dict,
-                )
-            ):
-
-                found.append(
-                    obj["xig_polaris_media"]
-                )
-
-            for value in obj.values():
-                walk(value, depth + 1)
-
-        elif isinstance(obj, list):
-
-            for value in obj:
-                walk(value, depth + 1)
-
-    walk(data)
-
-    return found[0] if found else None
-
-
 def instagram_download(url, folder):
-
     shortcode = instagram_shortcode(url)
-
     media_id = shortcode_to_media_id(shortcode)
 
     log.info(
-        "Instagram GraphQL started for %s",
+        "Instagram download started: %s",
         shortcode,
     )
 
@@ -342,266 +319,181 @@ def instagram_download(url, folder):
         ),
     }
 
-    # 1. Initialize anonymous web session
-
-    home = session.get(
-        "https://www.instagram.com/",
-        headers=headers,
-        allow_redirects=True,
-    )
-
-    log.info(
-        "Instagram homepage HTTP %s",
-        home.status_code,
-    )
-
-    home.raise_for_status()
-
-    lsd = extract_lsd_token(home.text)
-
-    csrf = session.cookies.get("csrftoken")
-
-    if not csrf:
-        log.warning(
-            "Instagram homepage did not set csrftoken"
-        )
-
-    # 2. Request public logged-out media query
-
-    graphql_headers = {
-        **headers,
-        "Accept": "*/*",
-        "Origin": "https://www.instagram.com",
-        "Referer": url,
-        "X-IG-App-ID": INSTAGRAM_APP_ID,
-        "X-FB-Friendly-Name": (
-            "PolarisLoggedOutDesktopWWWPostRootContentQuery"
-        ),
-        "X-FB-LSD": lsd,
-        "X-CSRFToken": csrf or "",
-        "X-Requested-With": "XMLHttpRequest",
-        "Content-Type": (
-            "application/x-www-form-urlencoded"
-        ),
-    }
-
-    variables = json.dumps(
-        {"media_id": media_id},
-        separators=(",", ":"),
-    )
-
-    payload = {
-        "lsd": lsd,
-        "fb_api_caller_class": "RelayModern",
-        "fb_api_req_friendly_name": (
-            "PolarisLoggedOutDesktopWWWPostRootContentQuery"
-        ),
-        "server_timestamps": "true",
-        "variables": variables,
-        "doc_id": INSTAGRAM_DOC_ID,
-    }
-
-    response = session.post(
-        "https://www.instagram.com/api/graphql",
-        headers=graphql_headers,
-        data=urlencode(payload),
-        allow_redirects=True,
-    )
-
-    log.info(
-        "Instagram GraphQL HTTP %s",
-        response.status_code,
-    )
-
-    response.raise_for_status()
-
     try:
-        data = response.json()
-
-    except Exception:
-        raise RuntimeError(
-            "Instagram GraphQL returned invalid JSON"
-        )
-
-    media = (
-        data.get("data", {})
-        .get("xig_polaris_media")
-    )
-
-    product = (
-        media.get("if_not_gated_logged_out")
-        if isinstance(media, dict)
-        else None
-    )
-
-    # 3. If GraphQL returned no media, inspect the public page
-
-    if not isinstance(product, dict):
-
-        log.warning(
-            "GraphQL returned no media; trying page JSON"
-        )
-
-        page = session.get(
-            url,
-            headers={
-                **headers,
-                "Referer": "https://www.instagram.com/",
-            },
+        home = session.get(
+            "https://www.instagram.com/",
+            headers=headers,
             allow_redirects=True,
         )
 
         log.info(
-            "Instagram post page HTTP %s final_url=%s",
-            page.status_code,
-            page.url,
+            "Instagram homepage HTTP %s",
+            home.status_code,
         )
 
-        page.raise_for_status()
+        home.raise_for_status()
 
-        if "/accounts/login" in str(page.url):
+        lsd = extract_lsd_token(home.text)
+        csrf = session.cookies.get("csrftoken") or ""
+
+        graphql_headers = {
+            **headers,
+            "Accept": "*/*",
+            "Origin": "https://www.instagram.com",
+            "Referer": url,
+            "X-IG-App-ID": INSTAGRAM_APP_ID,
+            "X-FB-Friendly-Name": (
+                "PolarisLoggedOutDesktopWWWPostRootContentQuery"
+            ),
+            "X-FB-LSD": lsd,
+            "X-CSRFToken": csrf,
+            "X-Requested-With": "XMLHttpRequest",
+            "Content-Type": (
+                "application/x-www-form-urlencoded"
+            ),
+        }
+
+        variables = json.dumps(
+            {"media_id": media_id},
+            separators=(",", ":"),
+        )
+
+        payload = {
+            "lsd": lsd,
+            "fb_api_caller_class": "RelayModern",
+            "fb_api_req_friendly_name": (
+                "PolarisLoggedOutDesktopWWWPostRootContentQuery"
+            ),
+            "server_timestamps": "true",
+            "variables": variables,
+            "doc_id": INSTAGRAM_DOC_ID,
+        }
+
+        response = session.post(
+            "https://www.instagram.com/api/graphql",
+            headers=graphql_headers,
+            data=urlencode(payload),
+            allow_redirects=True,
+        )
+
+        log.info(
+            "Instagram GraphQL HTTP %s",
+            response.status_code,
+        )
+
+        response.raise_for_status()
+
+        data = response.json()
+
+        media = (
+            data.get("data", {})
+            .get("xig_polaris_media")
+        )
+
+        product = (
+            media.get("if_not_gated_logged_out")
+            if isinstance(media, dict)
+            else None
+        )
+
+        if not isinstance(product, dict):
             raise RuntimeError(
-                "Instagram redirected anonymous visitor to login"
+                "Instagram did not return public media. "
+                "The post may require login or the query may have changed."
             )
 
-        embedded = []
+        items = product.get("carousel_media")
 
-        script_pattern = re.compile(
-            r'<script\b[^>]*\bdata-sjs[^>]*>(.*?)</script>',
-            re.DOTALL,
-        )
+        if not isinstance(items, list) or not items:
+            items = [product]
 
-        for script in script_pattern.findall(page.text):
+        downloads = []
 
-            try:
-                embedded.append(
-                    json.loads(script)
-                )
+        for item in items[:MAX_FILES]:
+            downloads.extend(
+                get_media_urls(item)
+            )
 
-            except Exception:
+        if not downloads:
+            raise RuntimeError(
+                "Instagram media URLs were not found"
+            )
+
+        files = []
+
+        for index, (media_url, extension) in enumerate(
+            downloads[:MAX_FILES],
+            start=1,
+        ):
+            if not media_url.startswith("https://"):
                 continue
 
-        for entry in embedded:
+            target = (
+                Path(folder)
+                / f"instagram_{index}{extension}"
+            )
 
-            candidate = find_media_payload(entry)
+            with session.get(
+                media_url,
+                headers={
+                    "User-Agent": headers["User-Agent"],
+                    "Referer": "https://www.instagram.com/",
+                },
+                stream=True,
+                allow_redirects=True,
+            ) as media_response:
 
-            if candidate:
+                media_response.raise_for_status()
 
-                media = candidate
+                size = 0
 
-                product = candidate.get(
-                    "if_not_gated_logged_out"
-                )
+                with open(target, "wb") as output:
+                    for chunk in media_response.iter_content(
+                        chunk_size=256 * 1024
+                    ):
+                        if not chunk:
+                            continue
 
-                if isinstance(product, dict):
-                    break
+                        size += len(chunk)
 
-    if not isinstance(product, dict):
+                        if size > MAX_SIZE:
+                            raise RuntimeError(
+                                "Instagram file exceeds Telegram limit"
+                            )
 
-        raise RuntimeError(
-            "Instagram returned no public media. "
-            "The post may be gated or the server may be blocked."
+                        output.write(chunk)
+
+            if target.exists() and target.stat().st_size:
+                files.append(target)
+
+        if not files:
+            raise RuntimeError(
+                "Instagram returned no downloadable files"
+            )
+
+        log.info(
+            "Instagram download succeeded: %s files",
+            len(files),
         )
 
-    # 4. Extract video, image or carousel
+        return files
 
-    items = product.get("carousel_media")
-
-    if not isinstance(items, list) or not items:
-        items = [product]
-
-    downloads = []
-
-    for item in items[:MAX_FILES]:
-
-        downloads.extend(
-            get_media_urls(item)
-        )
-
-    if not downloads:
-
-        raise RuntimeError(
-            "Instagram media URLs were not found"
-        )
-
-    # 5. Download media files
-
-    files = []
-
-    for index, (media_url, extension) in enumerate(
-        downloads[:MAX_FILES],
-        start=1,
-    ):
-
-        if not media_url.startswith("https://"):
-            continue
-
-        target = (
-            Path(folder)
-            / f"instagram_{index}{extension}"
-        )
-
-        with session.get(
-            media_url,
-            headers={
-                "User-Agent": headers["User-Agent"],
-                "Referer": "https://www.instagram.com/",
-            },
-            stream=True,
-            allow_redirects=True,
-        ) as media_response:
-
-            media_response.raise_for_status()
-
-            size = 0
-
-            with open(target, "wb") as output:
-
-                for chunk in media_response.iter_content(
-                    chunk_size=1024 * 256
-                ):
-
-                    if not chunk:
-                        continue
-
-                    size += len(chunk)
-
-                    if size > MAX_SIZE:
-                        raise RuntimeError(
-                            "Instagram file exceeds Telegram limit"
-                        )
-
-                    output.write(chunk)
-
-        if target.exists() and target.stat().st_size:
-            files.append(target)
-
-    session.close()
-
-    if not files:
-        raise RuntimeError(
-            "Instagram returned no downloadable files"
-        )
-
-    log.info(
-        "Instagram download succeeded: %s files",
-        len(files),
-    )
-
-    return files
+    finally:
+        session.close()
 
 
-# ================= YT-DLP =================
+# ==================================================
+# YT-DLP
+# ==================================================
 
 def ytdlp_download(url, folder):
-
     options = {
         "format": "best[ext=mp4]/best",
         "outtmpl": str(
             Path(folder) / "%(id)s.%(ext)s"
         ),
         "noplaylist": True,
-        "playlistend": 1,
+        "playlistend": MAX_FILES,
         "max_filesize": MAX_SIZE,
         "quiet": True,
         "no_warnings": True,
@@ -617,17 +509,16 @@ def ytdlp_download(url, folder):
     files = safe_files(folder)
 
     if not files:
-        raise RuntimeError(
-            "yt-dlp returned no files"
-        )
+        raise RuntimeError("yt-dlp returned no files")
 
     return files
 
 
-# ================= GALLERY-DL =================
+# ==================================================
+# GALLERY-DL
+# ==================================================
 
 def gallery_download(url, folder):
-
     command = [
         "gallery-dl",
         "--destination",
@@ -647,7 +538,6 @@ def gallery_download(url, folder):
     files = safe_files(folder)
 
     if not files:
-
         raise RuntimeError(
             (
                 result.stderr
@@ -658,10 +548,11 @@ def gallery_download(url, folder):
     return files
 
 
-# ================= COBALT =================
+# ==================================================
+# COBALT
+# ==================================================
 
 async def cobalt_download(url, folder):
-
     if not COBALT_URL:
         raise RuntimeError("Cobalt is not configured")
 
@@ -692,26 +583,19 @@ async def cobalt_download(url, folder):
         )
 
         response.raise_for_status()
-
         data = response.json()
 
         if data.get("status") == "picker":
-
             urls = [
                 item.get("url")
                 for item in data.get("picker", [])[:MAX_FILES]
                 if item.get("url")
             ]
 
-        elif data.get("status") in (
-            "tunnel",
-            "redirect",
-        ):
-
+        elif data.get("status") in ("tunnel", "redirect"):
             urls = [data.get("url")]
 
         else:
-
             raise RuntimeError(
                 "Cobalt: " + str(data)
             )
@@ -719,9 +603,15 @@ async def cobalt_download(url, folder):
         files = []
 
         for index, media_url in enumerate(urls):
-
             if not media_url:
                 continue
+
+            target = (
+                Path(folder)
+                / f"cobalt_{index}.bin"
+            )
+
+            size = 0
 
             async with client.stream(
                 "GET",
@@ -730,17 +620,8 @@ async def cobalt_download(url, folder):
 
                 stream.raise_for_status()
 
-                target = (
-                    Path(folder)
-                    / f"cobalt_{index}.bin"
-                )
-
-                size = 0
-
                 with open(target, "wb") as output:
-
                     async for chunk in stream.aiter_bytes():
-
                         size += len(chunk)
 
                         if size > MAX_SIZE:
@@ -750,36 +631,32 @@ async def cobalt_download(url, folder):
 
                         output.write(chunk)
 
-                if target.exists() and target.stat().st_size:
-                    files.append(target)
+            if target.exists() and target.stat().st_size:
+                files.append(target)
 
         if not files:
-            raise RuntimeError(
-                "Cobalt returned no files"
-            )
+            raise RuntimeError("Cobalt returned no files")
 
         return files
 
 
-# ================= SMART ROUTER =================
+# ==================================================
+# SMART DOWNLOAD ROUTER
+# ==================================================
 
 def download_media(url, root):
-
     engines = []
 
     if is_instagram_url(url):
-
         engines.append(
             ("Instagram GraphQL", instagram_download)
         )
 
-        # yt-dlp is a separate fallback.
         engines.append(
             ("yt-dlp", ytdlp_download)
         )
 
     else:
-
         engines.extend([
             ("yt-dlp", ytdlp_download),
             ("gallery-dl", gallery_download),
@@ -788,17 +665,14 @@ def download_media(url, root):
     errors = []
 
     for name, engine in engines:
-
-        folder = str(Path(root) / name.replace(" ", "_"))
+        folder = str(
+            Path(root) / name.replace(" ", "_")
+        )
 
         os.makedirs(folder, exist_ok=True)
 
         try:
-
-            log.info(
-                "Trying engine: %s",
-                name,
-            )
+            log.info("Trying engine: %s", name)
 
             files = engine(url, folder)
 
@@ -806,70 +680,62 @@ def download_media(url, root):
                 return files, name
 
         except Exception as error:
-
             message = (
                 f"{name}: {type(error).__name__}: {error}"
             )
 
             errors.append(message)
-
             log.warning(message)
 
-    raise RuntimeError(
-        " | ".join(errors)
-    )
+    raise RuntimeError(" | ".join(errors))
 
 
-# ================= TELEGRAM =================
+# ==================================================
+# TELEGRAM COMMANDS
+# ==================================================
 
-async def start(update, context):
+async def start(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+):
+    if await reject_non_owner(update):
+        return
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         "أهلاً بك في Sultan Downloader 🎬\n\n"
+        "البوت خاص بك.\n"
         "أرسل رابط فيديو أو صورة أو ألبوم "
-        "من منصة مدعومة.\n\n"
-        "سأختار محرك التنزيل المناسب تلقائياً."
+        "من منصة مدعومة."
     )
 
+
+# ==================================================
+# SEND MEDIA
+# ==================================================
 
 async def send_media(update, files):
-
     sent = 0
     failed = 0
 
     for path in files[:MAX_FILES]:
-
         try:
-
             with open(path, "rb") as media:
-
                 ext = path.suffix.lower()
 
-                if ext in (
-                    ".mp4",
-                    ".mov",
-                    ".m4v",
-                ):
-
-                    await update.message.reply_video(
+                if ext in (".mp4", ".mov", ".m4v", ".webm"):
+                    await update.effective_message.reply_video(
                         video=media,
                         read_timeout=120,
                         write_timeout=120,
                     )
 
-                elif ext in (
-                    ".jpg",
-                    ".jpeg",
-                    ".png",
-                ):
-
-                    await update.message.reply_photo(
+                elif ext in (".jpg", ".jpeg", ".png", ".webp"):
+                    await update.effective_message.reply_photo(
                         photo=media,
                     )
 
                 else:
-
-                    await update.message.reply_document(
+                    await update.effective_message.reply_document(
                         document=media,
                         read_timeout=120,
                         write_timeout=120,
@@ -878,48 +744,51 @@ async def send_media(update, files):
             sent += 1
 
         except Exception:
-
-            log.exception(
-                "Telegram media send failed"
-            )
-
+            log.exception("Telegram media send failed")
             failed += 1
 
     return sent, failed
 
 
-# ================= LINK HANDLER =================
+# ==================================================
+# LINK HANDLER
+# ==================================================
 
-async def handle_link(update, context):
+async def handle_link(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+):
+    # الحماية الأساسية: لا تنزيل لأي شخص غير المالك
+    if await reject_non_owner(update):
+        return
 
-    url = update.message.text.strip()
+    message = update.effective_message
+
+    if not message or not message.text:
+        return
+
+    url = message.text.strip()
 
     try:
         url = validate_url(url)
 
     except Exception:
-
-        await update.message.reply_text(
-            "الرابط غير صالح."
+        await message.reply_text(
+            "الرابط غير صالح أو المنصة غير مدعومة."
         )
-
         return
 
-    status = await update.message.reply_text(
+    status = await message.reply_text(
         "🔎 أفحص الرابط وأختار محرك التنزيل..."
     )
 
     try:
-
         with tempfile.TemporaryDirectory() as root:
-
             files = []
             engine = ""
 
             if COBALT_URL:
-
                 try:
-
                     files = await cobalt_download(
                         url,
                         root,
@@ -928,14 +797,12 @@ async def handle_link(update, context):
                     engine = "Cobalt"
 
                 except Exception as error:
-
                     log.warning(
                         "Cobalt failed: %s",
                         error,
                     )
 
             if not files:
-
                 files, engine = await asyncio.to_thread(
                     download_media,
                     url,
@@ -958,17 +825,16 @@ async def handle_link(update, context):
                     "No files could be sent"
                 )
 
-            message = f"✅ تم إرسال {sent} ملف"
+            result = f"✅ تم إرسال {sent} ملف"
 
             if failed:
-                message += (
+                result += (
                     f"\n⚠️ تعذر إرسال {failed} ملفات"
                 )
 
-            await status.edit_text(message)
+            await status.edit_text(result)
 
     except Exception as error:
-
         log.exception(
             "Download failed: %s",
             error,
@@ -976,24 +842,26 @@ async def handle_link(update, context):
 
         await status.edit_text(
             "❌ تعذر تحميل الرابط.\n"
-            "سجلات Railway تحتوي على سبب الفشل التفصيلي."
+            "راجع سجلات Railway لمعرفة السبب."
         )
 
 
-# ================= ERROR HANDLER =================
+# ==================================================
+# ERROR HANDLER
+# ==================================================
 
 async def error_handler(update, context):
-
-    log.exception(
+    log.error(
         "Telegram application error",
         exc_info=context.error,
     )
 
 
-# ================= MAIN =================
+# ==================================================
+# MAIN
+# ==================================================
 
 def main():
-
     if not TOKEN:
         raise RuntimeError(
             "BOT_TOKEN is missing"
@@ -1019,7 +887,8 @@ def main():
     app.add_error_handler(error_handler)
 
     log.info(
-        "Sultan Downloader started"
+        "Sultan Downloader started. Owner ID: %s",
+        OWNER_ID,
     )
 
     app.run_polling(
