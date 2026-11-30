@@ -1,0 +1,52 @@
+name: Instagram Connection Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-instagram:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+
+    steps:
+      - name: Test Instagram homepage
+        run: |
+          python - <<'PY'
+          import requests
+
+          url = "https://www.instagram.com/"
+          headers = {
+              "User-Agent": (
+                  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                  "AppleWebKit/537.36 (KHTML, like Gecko) "
+                  "Chrome/131.0.0.0 Safari/537.36"
+              ),
+              "Accept": "text/html,application/xhtml+xml,"
+                        "application/xml;q=0.9,*/*;q=0.8",
+              "Accept-Language": "en-US,en;q=0.9",
+          }
+
+          try:
+              response = requests.get(
+                  url,
+                  headers=headers,
+                  timeout=20,
+                  allow_redirects=True,
+              )
+
+              print("HTTP_STATUS:", response.status_code)
+              print("FINAL_URL:", response.url)
+              print("RETRY_AFTER:", response.headers.get("Retry-After", "غير موجود"))
+              print("SERVER:", response.headers.get("Server", "غير موجود"))
+              print("DATE:", response.headers.get("Date", "غير موجود"))
+
+              if response.status_code == 200:
+                  print("RESULT: Instagram homepage accessible from GitHub Actions.")
+              elif response.status_code == 429:
+                  print("RESULT: Instagram returned 429 from GitHub Actions too.")
+              else:
+                  print("RESULT: Instagram returned a different HTTP status.")
+
+          except requests.RequestException as error:
+              print("CONNECTION_ERROR:", type(error).__name__, str(error))
+          PY
