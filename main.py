@@ -26,10 +26,13 @@ from telegram.ext import (
 
 TOKEN = "".join(os.environ.get("BOT_TOKEN", "").split())
 
-COBALT_URL = (
-    os.environ.get("COBALT_API_URL", "").strip().rstrip("/")
-)
-COBALT_KEY = os.environ.get("COBALT_API_KEY", "").strip()
+COBALT_URL = os.environ.get(
+    "COBALT_API_URL", ""
+).strip().rstrip("/")
+
+COBALT_KEY = os.environ.get(
+    "COBALT_API_KEY", ""
+).strip()
 
 MAX_SIZE = 49 * 1024 * 1024
 MAX_FILES = 10
@@ -37,7 +40,7 @@ TIMEOUT = 180
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(message)s"
+    format="%(asctime)s %(levelname)s %(name)s %(message)s"
 )
 
 log = logging.getLogger("sultan")
@@ -138,11 +141,14 @@ def instagram_download(url, folder):
 
     if isinstance(result, (list, tuple)):
         for item in result:
+
             path = Path(item)
 
-            if path.is_file():
-                if 0 < path.stat().st_size <= MAX_SIZE:
-                    files.append(path)
+            if (
+                path.is_file()
+                and 0 < path.stat().st_size <= MAX_SIZE
+            ):
+                files.append(path)
 
     if not files:
         files = safe_files(folder)
@@ -153,7 +159,7 @@ def instagram_download(url, folder):
         )
 
     log.info(
-        "Instagram parth-dl succeeded: %s files",
+        "parth-dl succeeded: %s files",
         len(files)
     )
 
@@ -165,9 +171,7 @@ def instagram_download(url, folder):
 async def cobalt_download(url, folder):
 
     if not COBALT_URL:
-        raise RuntimeError(
-            "Cobalt API is not configured"
-        )
+        raise RuntimeError("Cobalt API is not configured")
 
     headers = {
         "Accept": "application/json",
@@ -208,10 +212,8 @@ async def cobalt_download(url, folder):
                 if item.get("url")
             ]
 
-        elif data.get("status") in (
-            "tunnel",
-            "redirect"
-        ):
+        elif data.get("status") in ("tunnel", "redirect"):
+
             urls = [data.get("url")]
 
         else:
@@ -309,22 +311,42 @@ def ytdlp_download(url, folder):
         "playlistend": 1,
         "max_filesize": MAX_SIZE,
         "quiet": True,
-        "no_warnings": True,
+        "no_warnings": False,
         "retries": 3,
         "fragment_retries": 5,
-        "socket_timeout": 30,
+        "socket_timeout": 45,
         "restrictfilenames": True,
+        "extractor_retries": 2,
     }
 
+    log.info(
+        "Starting yt-dlp version: %s",
+        yt_dlp.version.__version__
+    )
+
     with yt_dlp.YoutubeDL(options) as downloader:
-        downloader.download([url])
+
+        info = downloader.extract_info(
+            url,
+            download=True
+        )
+
+        if not info:
+            raise RuntimeError(
+                "No media information returned"
+            )
 
     files = safe_files(folder)
 
     if not files:
         raise RuntimeError(
-            "yt-dlp returned no files"
+            "yt-dlp extracted no media files"
         )
+
+    log.info(
+        "yt-dlp downloaded %s file(s)",
+        len(files)
+    )
 
     return files
 
@@ -352,9 +374,11 @@ def gallery_download(url, folder):
     files = safe_files(folder)
 
     if not files:
+
         raise RuntimeError(
             (
                 result.stderr
+                or result.stdout
                 or "gallery-dl returned no files"
             )[-1500:]
         )
@@ -369,6 +393,7 @@ def download_media(url, root):
     engines = []
 
     if is_instagram_url(url):
+
         engines.append(
             ("parth-dl", instagram_download)
         )
@@ -401,7 +426,6 @@ def download_media(url, root):
             )
 
             errors.append(message)
-
             log.warning(message)
 
     raise RuntimeError(" | ".join(errors))
@@ -510,7 +534,6 @@ async def handle_link(
             files = []
             engine = ""
 
-            # Optional Cobalt engine
             if COBALT_URL:
 
                 try:
@@ -529,7 +552,6 @@ async def handle_link(
                         error
                     )
 
-            # Other engines
             if not files:
 
                 files, engine = await asyncio.to_thread(
@@ -574,9 +596,7 @@ async def handle_link(
 
         await status.edit_text(
             "❌ تعذر تحميل الرابط.\n"
-            "قد تكون المنصة غير مدعومة، "
-            "أو أن إنستغرام حجب الوصول المجهول، "
-            "أو أن الرابط يتطلب تسجيل دخول."
+            "سجلات Railway تحتوي على سبب الفشل التفصيلي."
         )
 
 
